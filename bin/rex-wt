@@ -75,7 +75,29 @@ worktree_for() {  # root branch -> path
 
 SESSIONS_JSON=""
 sessions() { [[ -n $SESSIONS_JSON ]] || SESSIONS_JSON=$(rex ls --json); printf '%s' "$SESSIONS_JSON"; }
-session_for() { sessions | jq -r --arg l "$1" '.sessions[] | select(.label == $l) | .session_id' | head -n1; }
+# A repo's session is the one labelled with the repo's name. Claude in a pane may rename it,
+# so fall back to a session holding a rex-wt pane in the repo or one of its worktrees, and
+# rename that one back.
+PANE_DIRS=""
+pane_dirs() {  # -> "session<TAB>dir" for every rex-wt pane (fetched once per run)
+  [[ -n $PANE_DIRS ]] || PANE_DIRS=$(sessions | jq -r '.sessions[].session_id' | while read -r s; do
+    rex block ls -s "$s" --json 2>/dev/null |
+      jq -r '.blocks[] | select(.label == "Claude" or .label == "Shell" or .label == "lazygit") | .block_id' |
+      while read -r b; do
+        printf '%s\t%s\n' "$s" "$(rex block call -s "$s" -b "$b" process 2>/dev/null | jq -r '.foreground.cwd // .ancestors[0].cwd // empty')"
+      done
+  done; echo .)
+  printf '%s' "$PANE_DIRS"
+}
+session_for() {  # repo [root] -> session id, or nothing
+  local repo=$1 root=${2:-} sid
+  sid=$(sessions | jq -r --arg l "$repo" '.sessions[] | select(.label == $l) | .session_id' | head -n1)
+  if [[ -z $sid && -n $root ]]; then
+    sid=$(pane_dirs | awk -F'\t' -v r="$root" '$2 == r || index($2, r "/") == 1 || index($2, r ".worktrees/") == 1 {print $1; exit}')
+    [[ -n $sid ]] && rex session rename "$sid" "$repo" >/dev/null 2>&1 && SESSIONS_JSON=""
+  fi
+  printf '%s' "$sid"
+}
 
 tabs() {  # session -> "label<TAB>window id" per tab
   [[ -n $1 ]] || return 0
@@ -103,8 +125,8 @@ pause() {  # keep the picker's tab open to show a message (REX_WT_PAUSE is set b
 
 layout() {  # dir -> the tab's layout as JSON: Claude | (top / shell)
   jq -n --arg dir "$DIR_ARG" --arg claude "$CLAUDE_CMD" --arg top "$TOP_CMD" --arg toplabel "$TOP_LABEL" \
-        --arg editor "$EDITOR_CMD" --argjson left "$LEFT" --argjson topr "$TOP" '
-    def env: {EDITOR: $editor, VISUAL: $editor, GIT_EDITOR: $editor};
+        --arg editor "$EDITOR_CMD" --arg repo "$REPO_ARG" --argjson left "$LEFT" --argjson topr "$TOP" '
+    def env: {EDITOR: $editor, VISUAL: $editor, GIT_EDITOR: $editor, REX_WT_REPO: $repo};
     def term($name; $cmd): {block: {flavor: "com.superlogical.terminal.shell", label: $name,
       options: ({cwd: $dir, env: env} + (if $cmd == "" then {} else {command: ["sh", "-c", ($cmd + "; exec \"${SHELL:-/bin/zsh}\" -l")], interactive: true} end))}};
     {split: {direction: "horizontal", ratio: $left,
@@ -130,7 +152,7 @@ shrink_side_panes() {  # session block... -> smaller text in the right panes, th
 
 open_tab() {  # session-or-empty repo branch dir -> "session<TAB>window" (creates the session if empty)
   local sid=$1 repo=$2 branch=$3 created wid blocks
-  DIR_ARG=$4
+  DIR_ARG=$4 REPO_ARG=$2
   if [[ -z $sid ]]; then
     created=$(jq -n --arg repo "$repo" --arg branch "$branch" --argjson layout "$(layout)" \
                 '{label: $repo, initial_windows: [{window_label: $branch, layout: $layout}]}' |
@@ -224,7 +246,7 @@ cmd_open() {  # root branch [base]
       git -C "$root" worktree add ${base:+--no-track} -b "$branch" "$dir" ${base:+"$base"}
     fi
   fi
-  sid=$(session_for "$repo")
+  sid=$(session_for "$repo" "$root")
   wid=$(tab_for "$sid" "$branch")
   if [[ -n $wid ]]; then
     echo "Tab $branch is already open in session $repo."
@@ -254,7 +276,7 @@ cmd_rm() {  # root branch [--delete-branch] -> remove the worktree, delete the b
   else
     msg+=" Branch $branch is kept."
   fi
-  sid=$(session_for "$repo")
+  sid=$(session_for "$repo" "$root")
   wid=$(tab_for "$sid" "$branch")
   echo "$msg"
   # Last, because this may close the pane running this script.
@@ -322,7 +344,7 @@ rows() {  # repo<TAB>branch<TAB>status<TAB>path, open tabs first
   if [[ ${1:-} == --all ]]; then roots=$(all_repos); else roots=$(main_root "$PWD"); fi
   while read -r root; do
     [[ -n $root ]] || continue
-    local repo labels; repo=$(basename "$root"); labels=$(tabs "$(session_for "$repo")" | cut -f1)
+    local repo labels; repo=$(basename "$root"); labels=$(tabs "$(session_for "$repo" "$root")" | cut -f1)
     worktrees "$root" | while IFS=$'\t' read -r branch path; do
       local s="-"; grep -qxF -- "$branch" <<<"$labels" && s="open"
       printf '%s\t%s\t%s\t%s\n' "$repo" "$branch" "$s" "$path"

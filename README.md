@@ -34,3 +34,10 @@ git clone https://github.com/chrishoffman/rex-config ~/.config/rex
 
 Turn on Remote Control in Rex (Settings > General). Without it, tabs don't switch
 automatically and the side panes keep the normal text size.
+
+## One session per repo
+
+Rex tells each Claude to rename its session after its task, which would split a repo across
+sessions. `install.sh` changes the Rex hook in `~/.claude/settings.json` so Claude in rex-wt panes
+(which have `REX_WT_REPO` set) leaves the session name alone. Claude elsewhere still names sessions.
+If a repo session does get renamed, rex-wt finds it by its panes' directories and renames it back.
