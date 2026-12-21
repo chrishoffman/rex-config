@@ -7,6 +7,7 @@
 #   rex-wt BRANCH [BASE]   create (or reuse) a worktree for BRANCH in this repo and open it
 #   rex-wt rm BRANCH       close BRANCH's tab and remove its worktree (keeps the branch)
 #   rex-wt edit [BLOCK]    open fresh in a floating pane, in BLOCK's directory (default: this pane's)
+#   rex-wt pick-float [BLOCK]  the picker, in a floating pane over BLOCK's tab
 #
 # Each worktree tab:   +----------------+--------+
 #                      |                |  top   |   top:    REX_WT_TOP (default: a shell)
@@ -20,6 +21,7 @@
 # Sessions are labelled "<repo>"; tabs inside them are labelled "<branch>".
 # Settings: ~/.config/rex/rex-wt.conf (shared), then rex-wt.local.conf (this machine only).
 set -euo pipefail
+PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"  # key actions run without your shell's PATH
 
 SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 CONF_DIR=$(dirname "$(dirname "$SELF")")
@@ -37,7 +39,7 @@ ROOTS=${REX_WT_ROOTS:-$HOME/code}
 
 die() { echo "rex-wt: $*" >&2; exit 1; }
 rex() { "$REX" "$@"; }
-usage() { sed -n '2,21p' "$SELF" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,22p' "$SELF" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 # ---------- repos and worktrees ----------
 
@@ -147,18 +149,26 @@ open_tab() {  # session-or-empty repo branch dir -> "session<TAB>window" (create
   printf '%s\t%s\n' "$sid" "$wid"
 }
 
+float() {  # block dir label cmd... -> run cmd in a floating pane over block's tab, in dir
+  local b=$1 dir=$2 label=$3 sid wid; shift 3
+  sid=$(rex session inspect "$b" --json | jq -er '.session_id')
+  wid=$(rex block inspect -s "$b" "$b" --json | jq -er '.block.window_id')
+  jq -n --arg sid "$sid" --arg wid "$wid" --arg dir "$dir" --arg label "$label" --arg editor "$EDITOR_CMD" \
+        --args '{session_id: $sid, window_id: $wid, bounds: [0.06, 0.05, 0.88, 0.9], focus: true,
+    layout: {block: {flavor: "com.superlogical.terminal.shell", label: $label,
+      options: {cwd: $dir, command: $ARGS.positional, interactive: true,
+                env: {EDITOR: $editor, VISUAL: $editor, REX_WT_PAUSE: "1"}}}}}' "$@" |
+    rex api call -s "$sid" session.new_layer - >/dev/null
+}
+
+this_block() { local b=${1:-${REX_BLOCK:-}}; [[ -n $b ]] || die "no pane given and REX_BLOCK is not set"; echo "$b"; }
+
 cmd_edit() {  # [block] -> fresh in a floating pane at that block's working directory
-  local b=${1:-${REX_BLOCK:-}} sid dir req
-  [[ -n $b ]] || die "no pane given and REX_BLOCK is not set"
+  local b dir
+  b=$(this_block "${1:-}")
   dir=$(rex block call -s "$b" -b "$b" process | jq -r '.foreground.cwd // .ancestors[0].cwd // empty')
-  dir=${dir:-$HOME}
-  sid=$(rex session inspect "$b" --json | jq -er ".session_id")
-  req=$(jq -n --arg sid "$sid" --arg dir "$dir" --arg editor "$EDITOR_CMD" '{
-    session_id: $sid, bounds: [0.06, 0.05, 0.88, 0.9], focus: true,
-    layout: {block: {flavor: "com.superlogical.terminal.shell", label: "fresh",
-      options: {cwd: $dir, command: ($editor | split(" ")), interactive: true,
-                env: {EDITOR: $editor, VISUAL: $editor}}}}}')
-  rex api call -s "$sid" session.new_layer - <<<"$req" >/dev/null
+  # shellcheck disable=SC2086
+  float "$b" "${dir:-$HOME}" fresh $EDITOR_CMD
 }
 
 # ---------- commands ----------
@@ -253,6 +263,7 @@ case ${1:-pick} in
   __open)    shift; cmd_open "$@"; [[ -z ${NOT_SWITCHED:-} ]] || exit 3 ;;  # used by the picker
   __rm)      shift; cmd_rm "$@" ;;
   edit)      cmd_edit "${2:-}" ;;
+  pick-float) float "$(this_block "${2:-}")" "$HOME" Worktrees "$SELF" pick ;;  # used by shift+cmd+k
   rm)        [[ $# -eq 2 ]] || usage 1; cmd_rm "$(main_root "$PWD")" "$2" ;;
   *)         [[ $# -le 2 ]] || usage 1; cmd_open "$(main_root "$PWD")" "$@" ;;
 esac
