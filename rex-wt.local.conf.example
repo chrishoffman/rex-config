@@ -1,0 +1,3 @@
+# Machine-only overrides for rex-wt.conf. This file isn't committed.
+# REX_WT_ROOTS="$HOME/code:$HOME/work"
+# REX_WT_LEFT=0.75

@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+# rex-wt: one Rex session per project (git repo), one tab per worktree.
+#
+#   rex-wt                 pick a worktree across all your projects (same as "rex-wt pick")
+#   rex-wt pick            fzf picker: enter opens, ctrl-n new worktree, ctrl-x remove
+#   rex-wt ls [--all]      list worktrees of this repo (or of every project) and whether each has a tab open
+#   rex-wt BRANCH [BASE]   create (or reuse) a worktree for BRANCH in this repo and open it
+#   rex-wt rm BRANCH       close BRANCH's tab and remove its worktree (keeps the branch)
+#   rex-wt edit [BLOCK]    open fresh in a floating pane, in BLOCK's directory (default: this pane's)
+#
+# Each worktree tab:   +----------------+--------+
+#                      |                |  top   |   top:    REX_WT_TOP (default: a shell)
+#                      |  Claude Code   |        |   bottom: a shell
+#                      |                +--------+
+#                      |                | shell  |
+#                      +----------------+--------+
+#
+# Projects are git repos up to 3 levels under REX_WT_ROOTS (default ~/code, colon-separated).
+# Worktrees live next to their repo: <parent>/<repo>.worktrees/<branch>
+# Sessions are labelled "<repo>"; tabs inside them are labelled "<branch>".
+# Settings: ~/.config/rex/rex-wt.conf (shared), then rex-wt.local.conf (this machine only).
+set -euo pipefail
+
+SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+CONF_DIR=$(dirname "$(dirname "$SELF")")
+for f in "$CONF_DIR/rex-wt.conf" "$CONF_DIR/rex-wt.local.conf"; do [[ -f $f ]] && source "$f"; done
+
+REX=${REX:-$(command -v rex || echo "$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex")}
+CLAUDE_CMD=${REX_WT_CLAUDE:-claude}     # e.g. REX_WT_CLAUDE="claude --continue"
+LEFT=${REX_WT_LEFT:-0.67}               # share of the width Claude gets (0.67 or 0.75)
+TOP=${REX_WT_TOP_RATIO:-0.67}           # share of the right column the top pane gets
+TOP_CMD=${REX_WT_TOP:-}                 # empty: a shell. e.g. "lazygit" or "gh dash"
+TOP_LABEL=${REX_WT_TOP_LABEL:-${TOP_CMD%% *}}; TOP_LABEL=${TOP_LABEL:-Shell}
+SIDE_FONT_STEPS=${REX_WT_SIDE_FONT_STEPS:-2}  # cmd+- presses for the right panes (needs Remote Control)
+EDITOR_CMD=${REX_WT_EDITOR:-fresh}
+ROOTS=${REX_WT_ROOTS:-$HOME/code}
+
+die() { echo "rex-wt: $*" >&2; exit 1; }
+rex() { "$REX" "$@"; }
+usage() { sed -n '2,21p' "$SELF" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+# ---------- repos and worktrees ----------
+
+main_root() {  # dir -> main worktree of the repo containing dir
+  local common
+  common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
+    || die "not inside a git repository: $1"
+  dirname "$common"
+}
+
+all_repos() {  # main checkouts under ROOTS (a .git directory, not a worktree's .git file)
+  local IFS=:
+  for r in $ROOTS; do
+    [[ -d $r ]] && find "$r" -maxdepth 3 -type d -name .git -prune 2>/dev/null | sed 's|/\.git$||'
+  done | grep -v '\.worktrees/' | sort -u
+}
+
+worktrees() {  # root -> "branch<TAB>path" per worktree (detached ones show as (detached))
+  git -C "$1" worktree list --porcelain | awk '
+    /^worktree /{p=substr($0,10); b="(detached)"}
+    /^branch /{b=$2; sub("refs/heads/","",b)}
+    /^$/{print b"\t"p}
+    END{if(p!="") print b"\t"p}' | awk '!seen[$0]++'
+}
+
+worktree_for() {  # root branch -> path
+  worktrees "$1" | awk -F'\t' -v b="$2" '$1==b{print $2; exit}'
+}
+
+# ---------- sessions ----------
+
+SESSIONS_JSON=""
+sessions() { [[ -n $SESSIONS_JSON ]] || SESSIONS_JSON=$(rex ls --json); printf '%s' "$SESSIONS_JSON"; }
+session_for() { sessions | jq -r --arg l "$1" '.sessions[] | select(.label == $l) | .session_id' | head -n1; }
+
+tabs() {  # session -> "label<TAB>window id" per tab
+  [[ -n $1 ]] || return 0
+  rex window ls -s "$1" --json 2>/dev/null | jq -r '(.windows // [])[] | [.label, .window_id] | @tsv'
+}
+tab_for() { tabs "$1" | awk -F'\t' -v l="$2" '$1==l{print $2; exit}'; }  # session label -> window id
+
+mac_client() {  # this Mac's Rex app (other devices, such as an iPhone, may be connected too)
+  [[ -n ${REX_WT_CLIENT:-} ]] && { echo "$REX_WT_CLIENT"; return; }
+  rex client ls --json | jq -r '[.clients[] | select(.info.kind=="app" and .info.platform=="macos"
+    and .principal.transport=="unix")][0].client_id // empty'
+}
+
+show() {  # session [window] -> bring that tab to the front; needs Remote Control, so never fatal
+  local c; c=$(mac_client)
+  [[ -n $c ]] && rex -C "$c" do session.select session_id="$1" ${2:+window_id="$2"} >/dev/null 2>&1 && return
+  NOT_SWITCHED=1
+  echo "Switch to it with the session picker (cmd+k). To switch automatically, turn on Remote Control in Rex Settings > General."
+}
+
+pause() {  # keep the picker's tab open to show a message (REX_WT_PAUSE is set by the key binding)
+  [[ -n ${REX_WT_PAUSE:-} ]] || return 0
+  read -r -s -n1 -p "Press any key to close." || true; echo
+}
+
+layout() {  # dir -> the tab's layout as JSON: Claude | (top / shell)
+  jq -n --arg dir "$DIR_ARG" --arg claude "$CLAUDE_CMD" --arg top "$TOP_CMD" --arg toplabel "$TOP_LABEL" \
+        --arg editor "$EDITOR_CMD" --argjson left "$LEFT" --argjson topr "$TOP" '
+    def env: {EDITOR: $editor, VISUAL: $editor, GIT_EDITOR: $editor};
+    def term($name; $cmd): {block: {flavor: "com.superlogical.terminal.shell", label: $name,
+      options: ({cwd: $dir, env: env} + (if $cmd == "" then {} else {command: ($cmd | split(" ")), interactive: true} end))}};
+    {split: {direction: "horizontal", ratio: $left,
+      before: term("Claude"; $claude),
+      after: {split: {direction: "vertical", ratio: $topr,
+        before: term($toplabel; $top),
+        after: term("Shell"; "")}}}}'
+}
+
+shrink_side_panes() {  # session block... -> smaller text in the right panes, then focus back on Claude
+  local sid=$1 claude=$2 c b i; shift 2
+  (( SIDE_FONT_STEPS > 0 )) || return 0
+  c=$(mac_client); [[ -n $c ]] || return 0
+  for b in "$@"; do
+    rex focus -s "$sid" "$b" >/dev/null 2>&1 || continue
+    sleep 0.15
+    for ((i = 0; i < SIDE_FONT_STEPS; i++)); do
+      rex -C "$c" do client.font.decrease >/dev/null 2>&1 || break 2   # Remote Control off: skip quietly
+    done
+  done
+  rex focus -s "$sid" "$claude" >/dev/null 2>&1 || true
+}
+
+open_tab() {  # session-or-empty repo branch dir -> "session<TAB>window" (creates the session if empty)
+  local sid=$1 repo=$2 branch=$3 created wid blocks
+  DIR_ARG=$4
+  if [[ -z $sid ]]; then
+    created=$(jq -n --arg repo "$repo" --arg branch "$branch" --argjson layout "$(layout)" \
+                '{label: $repo, initial_windows: [{window_label: $branch, layout: $layout}]}' |
+              rex api call session.create -)
+    sid=$(jq -er '.session_id // .session.session_id' <<<"$created")
+    created=$(rex session inspect "$sid" --json)
+    wid=$(jq -er '.windows[0].window_id' <<<"$created")
+    blocks=$(rex block ls -s "$sid" --json | jq -r --arg w "$wid" '[.blocks[] | select(.window_id == $w) | .block_id] | @tsv')
+  else
+    created=$(jq -n --arg sid "$sid" --arg branch "$branch" --argjson layout "$(layout)" \
+                '{session_id: $sid, window_label: $branch, layout: $layout}' |
+              rex api call -s "$sid" session.new_window -)
+    wid=$(jq -er '.window_id' <<<"$created")
+    blocks=$(jq -r '.block_ids | @tsv' <<<"$created")
+  fi
+  # shellcheck disable=SC2086
+  shrink_side_panes "$sid" $blocks >&2
+  printf '%s\t%s\n' "$sid" "$wid"
+}
+
+cmd_edit() {  # [block] -> fresh in a floating pane at that block's working directory
+  local b=${1:-${REX_BLOCK:-}} sid dir req
+  [[ -n $b ]] || die "no pane given and REX_BLOCK is not set"
+  dir=$(rex block call -s "$b" -b "$b" process | jq -r '.foreground.cwd // .ancestors[0].cwd // empty')
+  dir=${dir:-$HOME}
+  sid=$(rex session inspect "$b" --json | jq -er ".session_id")
+  req=$(jq -n --arg sid "$sid" --arg dir "$dir" --arg editor "$EDITOR_CMD" '{
+    session_id: $sid, bounds: [0.06, 0.05, 0.88, 0.9], focus: true,
+    layout: {block: {flavor: "com.superlogical.terminal.shell", label: "fresh",
+      options: {cwd: $dir, command: ($editor | split(" ")), interactive: true,
+                env: {EDITOR: $editor, VISUAL: $editor}}}}}')
+  rex api call -s "$sid" session.new_layer - <<<"$req" >/dev/null
+}
+
+# ---------- commands ----------
+
+cmd_open() {  # root branch [base]
+  local root=$1 branch=$2 base=${3:-} repo dir sid wid
+  repo=$(basename "$root")
+  dir=$(worktree_for "$root" "$branch")
+  if [[ -z $dir ]]; then
+    dir="$(dirname "$root")/$repo.worktrees/$branch"
+    if git -C "$root" show-ref --verify --quiet "refs/heads/$branch"; then
+      git -C "$root" worktree add "$dir" "$branch"
+    else
+      git -C "$root" worktree add -b "$branch" "$dir" ${base:+"$base"}
+    fi
+  fi
+  sid=$(session_for "$repo")
+  wid=$(tab_for "$sid" "$branch")
+  if [[ -n $wid ]]; then
+    echo "Tab $branch is already open in session $repo."
+  else
+    IFS=$'\t' read -r sid wid < <(open_tab "$sid" "$repo" "$branch" "$dir")
+    echo "Opened tab $branch in session $repo: Claude | $TOP_LABEL / Shell, in $dir"
+  fi
+  show "$sid" "$wid"
+}
+
+cmd_rm() {  # root branch
+  local root=$1 branch=$2 repo dir sid wid
+  repo=$(basename "$root")
+  dir=$(worktree_for "$root" "$branch")
+  [[ -n $dir ]] || die "no worktree for branch $branch in $repo"
+  [[ $dir != "$root" ]] || die "refusing to remove the main checkout of $repo"
+  # git refuses if the worktree has uncommitted changes; the tab then stays open too.
+  git -C "$root" worktree remove "$dir"
+  sid=$(session_for "$repo")
+  wid=$(tab_for "$sid" "$branch")
+  [[ -n $wid ]] && rex window close -s "$sid" "$wid" >/dev/null
+  echo "Removed worktree $dir${wid:+ and closed tab $branch in session $repo}. Branch $branch is kept."
+}
+
+rows() {  # repo<TAB>branch<TAB>status<TAB>path, open tabs first
+  local roots
+  sessions >/dev/null   # fetch the session list once, not once per row
+  if [[ ${1:-} == --all ]]; then roots=$(all_repos); else roots=$(main_root "$PWD"); fi
+  while read -r root; do
+    [[ -n $root ]] || continue
+    local repo labels; repo=$(basename "$root"); labels=$(tabs "$(session_for "$repo")" | cut -f1)
+    worktrees "$root" | while IFS=$'\t' read -r branch path; do
+      local s="-"; grep -qxF -- "$branch" <<<"$labels" && s="open"
+      printf '%s\t%s\t%s\t%s\n' "$repo" "$branch" "$s" "$path"
+    done
+  done <<<"$roots" | LC_ALL=C sort -t$'\t' -k3,3r -k1,1 -k2,2
+}
+
+cmd_ls() {
+  rows "${1:-}" | awk -F'\t' '{printf "%-24s %-32s %-8s %s\n", $1, $2, $3, $4}'
+}
+
+cmd_pick() {
+  command -v fzf >/dev/null || die "fzf is not installed"
+  local out key line repo branch path root new
+  while true; do
+    SESSIONS_JSON=""
+    out=$(rows --all | awk -F'\t' '{printf "%-24s %-32s %-8s\t%s\t%s\t%s\n", $1, $2, $3, $1, $2, $4}' |
+      fzf --delimiter=$'\t' --with-nth=1 --expect=ctrl-n,ctrl-x --reverse \
+          --header='enter: open/switch   ctrl-n: new worktree in this project   ctrl-x: remove worktree   esc: quit' \
+          --preview='git -C {4} -c color.status=always status -sb | head -20; echo; git -C {4} log --oneline --color -8' \
+          --preview-window=right,45%) || return 0
+    key=$(sed -n 1p <<<"$out"); line=$(sed -n 2p <<<"$out")
+    [[ -n $line ]] || return 0
+    IFS=$'\t' read -r _ repo branch path <<<"$line"
+    root=$(main_root "$path")
+    case $key in
+      ctrl-n)
+        read -r -p "New branch in $repo (base: $branch): " new
+        [[ -n $new ]] || continue
+        "$SELF" __open "$root" "$new" "$branch" || pause; return 0 ;;
+      ctrl-x)
+        read -r -p "Remove worktree $repo/$branch at $path? [y/N] " ok
+        [[ $ok == [yY]* ]] && { "$SELF" __rm "$root" "$branch" || pause; }; continue ;;
+      *)
+        "$SELF" __open "$root" "$branch" || pause; return 0 ;;
+    esac
+  done
+}
+
+case ${1:-pick} in
+  -h|--help) usage ;;
+  pick)      cmd_pick ;;
+  ls)        cmd_ls "${2:-}" ;;
+  __open)    shift; cmd_open "$@"; [[ -z ${NOT_SWITCHED:-} ]] || exit 3 ;;  # used by the picker
+  __rm)      shift; cmd_rm "$@" ;;
+  edit)      cmd_edit "${2:-}" ;;
+  rm)        [[ $# -eq 2 ]] || usage 1; cmd_rm "$(main_root "$PWD")" "$2" ;;
+  *)         [[ $# -le 2 ]] || usage 1; cmd_open "$(main_root "$PWD")" "$@" ;;
+esac
