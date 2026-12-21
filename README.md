@@ -4,7 +4,7 @@ One Rex **session per repo**, one **tab per worktree**. Each tab:
 
 ```
 +------------------------+----------+
-|                        |   top    |   top: REX_WT_TOP (shell, lazygit, gh dash…)
+|                        |  status  |   top: live PR + CI + changes panel (REX_WT_TOP)
 |      Claude Code       |          |
 |                        +----------+
 |                        |  shell   |
@@ -41,3 +41,9 @@ Rex tells each Claude to rename its session after its task, which would split a 
 sessions. `install.sh` changes the Rex hook in `~/.claude/settings.json` so Claude in rex-wt panes
 (which have `REX_WT_REPO` set) leaves the session name alone. Claude elsewhere still names sessions.
 If a repo session does get renamed, rex-wt finds it by its panes' directories and renames it back.
+
+## Status panel
+
+`bin/rex-wt-status` refreshes every 20 seconds (`REX_WT_STATUS_INTERVAL`) and shows the branch
+against main, the branch's PR with its review state, CI checks (failing ones by name), and changed
+files. Keys: `o` opens the PR, `r` refreshes, `q` quits to a shell.

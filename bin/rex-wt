@@ -82,7 +82,7 @@ PANE_DIRS=""
 pane_dirs() {  # -> "session<TAB>dir" for every rex-wt pane (fetched once per run)
   [[ -n $PANE_DIRS ]] || PANE_DIRS=$(sessions | jq -r '.sessions[].session_id' | while read -r s; do
     rex block ls -s "$s" --json 2>/dev/null |
-      jq -r '.blocks[] | select(.label == "Claude" or .label == "Shell" or .label == "lazygit") | .block_id' |
+      jq -r '.blocks[] | select(.label == "Claude" or .label == "Shell") | .block_id' |
       while read -r b; do
         printf '%s\t%s\n' "$s" "$(rex block call -s "$s" -b "$b" process 2>/dev/null | jq -r '.foreground.cwd // .ancestors[0].cwd // empty')"
       done
