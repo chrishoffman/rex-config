@@ -106,7 +106,7 @@ layout() {  # dir -> the tab's layout as JSON: Claude | (top / shell)
         --arg editor "$EDITOR_CMD" --argjson left "$LEFT" --argjson topr "$TOP" '
     def env: {EDITOR: $editor, VISUAL: $editor, GIT_EDITOR: $editor};
     def term($name; $cmd): {block: {flavor: "com.superlogical.terminal.shell", label: $name,
-      options: ({cwd: $dir, env: env} + (if $cmd == "" then {} else {command: ($cmd | split(" ")), interactive: true} end))}};
+      options: ({cwd: $dir, env: env} + (if $cmd == "" then {} else {command: ["sh", "-c", ($cmd + "; exec \"${SHELL:-/bin/zsh}\" -l")], interactive: true} end))}};
     {split: {direction: "horizontal", ratio: $left,
       before: term("Claude"; $claude),
       after: {split: {direction: "vertical", ratio: $topr,
