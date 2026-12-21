@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Set up this Rex config on a new machine:
-#   git clone <your-repo> ~/.config/rex && ~/.config/rex/install.sh
+#   git clone https://github.com/chrishoffman/rex-config ~/.config/rex && ~/.config/rex/install.sh
 set -euo pipefail
 DIR=$(cd "$(dirname "$0")" && pwd)
 

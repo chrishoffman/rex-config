@@ -23,7 +23,7 @@ Settings are in `rex-wt.conf`. Put overrides for one machine in `rex-wt.local.co
 ## New machine
 
 ```sh
-git clone <this repo> ~/.config/rex
+git clone https://github.com/chrishoffman/rex-config ~/.config/rex
 ~/.config/rex/install.sh
 ```
 
