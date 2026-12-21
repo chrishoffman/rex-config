@@ -5,7 +5,9 @@
 #   rex-wt pick            fzf picker: enter opens, ctrl-n new worktree, ctrl-x remove
 #   rex-wt ls [--all]      list worktrees of this repo (or of every project) and whether each has a tab open
 #   rex-wt BRANCH [BASE]   create (or reuse) a worktree for BRANCH in this repo and open it
+#   rex-wt new             create a worktree off the latest main of this repo (asks for the name)
 #   rex-wt rm BRANCH       close BRANCH's tab and remove its worktree (keeps the branch)
+#   rex-wt prune [--all]   remove worktrees whose PR merged (and their branches) or closed, in this repo or all
 #   rex-wt edit [BLOCK]    open fresh in a floating pane, in BLOCK's directory (default: this pane's)
 #   rex-wt pick-float [BLOCK]  the picker, in a floating pane over BLOCK's tab
 #
@@ -39,7 +41,7 @@ ROOTS=${REX_WT_ROOTS:-$HOME/code}
 
 die() { echo "rex-wt: $*" >&2; exit 1; }
 rex() { "$REX" "$@"; }
-usage() { sed -n '2,22p' "$SELF" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,24p' "$SELF" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 # ---------- repos and worktrees ----------
 
@@ -154,7 +156,8 @@ float() {  # block dir label cmd... -> run cmd in a floating pane over block's t
   sid=$(rex session inspect "$b" --json | jq -er '.session_id')
   wid=$(rex block inspect -s "$b" "$b" --json | jq -er '.block.window_id')
   jq -n --arg sid "$sid" --arg wid "$wid" --arg dir "$dir" --arg label "$label" --arg editor "$EDITOR_CMD" \
-        --args '{session_id: $sid, window_id: $wid, bounds: [0.06, 0.05, 0.88, 0.9], focus: true,
+        --argjson bounds "${FLOAT_BOUNDS:-[0.06, 0.05, 0.88, 0.9]}" \
+        --args '{session_id: $sid, window_id: $wid, bounds: $bounds, focus: true,
     layout: {block: {flavor: "com.superlogical.terminal.shell", label: $label,
       options: {cwd: $dir, command: $ARGS.positional, interactive: true,
                 env: {EDITOR: $editor, VISUAL: $editor, REX_WT_PAUSE: "1"}}}}}' "$@" |
@@ -173,6 +176,42 @@ cmd_edit() {  # [block] -> fresh in a floating pane at that block's working dire
 
 # ---------- commands ----------
 
+default_base() {  # root -> freshly fetched origin/<default branch>, or the local main/master
+  local root=$1 head
+  head=$(git -C "$root" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) || head=""
+  if [[ -n $head ]]; then
+    git -C "$root" fetch -q origin "${head#origin/}" 2>/dev/null || echo "(couldn't fetch; using the last fetched $head)" >&2
+    echo "$head"; return
+  fi
+  for b in main master; do git -C "$root" show-ref -q --verify "refs/heads/$b" && { echo "$b"; return; }; done
+  git -C "$root" rev-parse --abbrev-ref HEAD
+}
+
+repo_of_block() {  # block -> main checkout of the repo the pane is in, or of the repo its session is named after
+  local b=$1 dir label r
+  dir=$(rex block call -s "$b" -b "$b" process | jq -r '.foreground.cwd // .ancestors[0].cwd // empty')
+  if [[ -n $dir ]] && r=$(main_root "$dir" 2>/dev/null); then echo "$r"; return; fi
+  label=$(rex session inspect "$b" --json | jq -r '.label // empty')
+  [[ -n $label ]] && all_repos | awk -v l="$label" -F/ '$NF==l{print; exit}'
+}
+
+cmd_new() {  # root -> ask for a branch name, then create its worktree off the default branch and open it
+  local root=$1 repo base branch
+  repo=$(basename "$root")
+  read -r -p "New worktree in $repo, off the latest main. Branch name: " branch
+  [[ -n $branch ]] || return 0
+  base=$(default_base "$root")
+  cmd_open "$root" "$branch" "$base"
+}
+
+cmd_new_float() {  # block -> the new-worktree prompt over block's tab (the picker if it isn't in a repo)
+  local b root
+  b=$(this_block "${1:-}")
+  root=$(repo_of_block "$b")
+  if [[ -z $root ]]; then float "$b" "$HOME" Worktrees "$SELF" pick; return; fi
+  FLOAT_BOUNDS='[0.2, 0.3, 0.6, 0.25]' float "$b" "$root" "New worktree" "$SELF" __new "$root"
+}
+
 cmd_open() {  # root branch [base]
   local root=$1 branch=$2 base=${3:-} repo dir sid wid
   repo=$(basename "$root")
@@ -182,7 +221,7 @@ cmd_open() {  # root branch [base]
     if git -C "$root" show-ref --verify --quiet "refs/heads/$branch"; then
       git -C "$root" worktree add "$dir" "$branch"
     else
-      git -C "$root" worktree add -b "$branch" "$dir" ${base:+"$base"}
+      git -C "$root" worktree add ${base:+--no-track} -b "$branch" "$dir" ${base:+"$base"}
     fi
   fi
   sid=$(session_for "$repo")
@@ -196,18 +235,85 @@ cmd_open() {  # root branch [base]
   show "$sid" "$wid"
 }
 
-cmd_rm() {  # root branch
-  local root=$1 branch=$2 repo dir sid wid
+pr_state() {  # root branch -> MERGED, CLOSED, OPEN, or nothing (no PR, or gh unavailable)
+  command -v gh >/dev/null || return 0
+  (cd "$1" && gh pr list --head "$2" --state all --limit 1 --json state -q '.[0].state // empty' 2>/dev/null) || true
+}
+
+cmd_rm() {  # root branch [--delete-branch] -> remove the worktree, delete the branch if asked, close its tab
+  local root=$1 branch=$2 del=${3:-} repo dir sid wid msg
   repo=$(basename "$root")
   dir=$(worktree_for "$root" "$branch")
   [[ -n $dir ]] || die "no worktree for branch $branch in $repo"
   [[ $dir != "$root" ]] || die "refusing to remove the main checkout of $repo"
-  # git refuses if the worktree has uncommitted changes; the tab then stays open too.
-  git -C "$root" worktree remove "$dir"
+  # git refuses if the worktree has uncommitted or untracked changes; then nothing else happens either.
+  git -C "$root" worktree remove "$dir" || return 1
+  msg="Removed worktree $repo/$branch."
+  if [[ $del == --delete-branch ]]; then
+    git -C "$root" branch -D "$branch" >/dev/null && msg+=" Deleted branch $branch."
+  else
+    msg+=" Branch $branch is kept."
+  fi
   sid=$(session_for "$repo")
   wid=$(tab_for "$sid" "$branch")
+  echo "$msg"
+  # Last, because this may close the pane running this script.
   [[ -n $wid ]] && rex window close -s "$sid" "$wid" >/dev/null
-  echo "Removed worktree $dir${wid:+ and closed tab $branch in session $repo}. Branch $branch is kept."
+  return 0
+}
+
+cmd_done() {  # root branch -> confirm, then remove this worktree; delete the branch if its PR merged
+  local root=$1 branch=$2 dir state del="" ok
+  dir=$(worktree_for "$root" "$branch")
+  [[ -n $dir && $dir != "$root" ]] || die "this tab isn't a worktree rex-wt can remove (it's the main checkout, or not a worktree)"
+  echo "Worktree $(basename "$root")/$branch"
+  git -C "$dir" -c color.status=always status -sb | head -15
+  state=$(pr_state "$root" "$branch")
+  echo "PR: ${state:-none found}"
+  [[ $state == MERGED ]] && del=--delete-branch
+  read -r -p "Remove the worktree and close its tab${del:+, and delete the merged branch}? [y/N] " ok
+  [[ $ok == [yY]* ]] || return 0
+  cmd_rm "$root" "$branch" $del
+}
+
+cmd_done_float() {  # block -> the done prompt over block's tab
+  local b dir root branch
+  b=$(this_block "${1:-}")
+  dir=$(rex block call -s "$b" -b "$b" process | jq -r '.foreground.cwd // .ancestors[0].cwd // empty')
+  root=$(main_root "${dir:-$HOME}" 2>/dev/null) || root=""
+  branch=$(git -C "${dir:-$HOME}" branch --show-current 2>/dev/null) || branch=""
+  if [[ -z $root || -z $branch ]]; then
+    # The pane may have cd'd away; fall back to the tab's label as the branch and the session's repo.
+    root=$(repo_of_block "$b")
+    branch=$(rex window ls -s "$b" --json | jq -r --arg w "$(rex block inspect -s "$b" "$b" --json | jq -r .block.window_id)" \
+             '.windows[] | select(.window_id == $w) | .label')
+  fi
+  [[ -n $root ]] || die "this pane isn't in a git repo"
+  FLOAT_BOUNDS='[0.2, 0.2, 0.6, 0.5]' float "$b" "$root" "Done" "$SELF" __done "$root" "$branch"
+}
+
+cmd_prune() {  # [--all] -> remove clean worktrees whose PR merged or closed, after one confirmation
+  local roots root branch path state list=() ok
+  if [[ ${1:-} == --all ]]; then roots=$(all_repos); else roots=$(main_root "$PWD"); fi
+  echo "Checking PRs…"
+  while read -r root; do
+    [[ -n $root ]] || continue
+    while IFS=$'\t' read -r branch path; do
+      [[ $path == "$root" || $branch == "(detached)" ]] && continue
+      state=$(pr_state "$root" "$branch")
+      [[ $state == MERGED || $state == CLOSED ]] && list+=("$root"$'\t'"$branch"$'\t'"$state")
+    done < <(worktrees "$root")
+  done <<<"$roots"
+  ((${#list[@]})) || { echo "Nothing to clean up: no worktree has a merged or closed PR."; return 0; }
+  printf '%s\n' "${list[@]}" | awk -F'\t' '{n=split($1,a,"/"); printf "  %-20s %-36s %s\n", a[n], $2, $3}'
+  echo "Merged: worktree, tab, and branch go. Closed: worktree and tab go, the branch is kept."
+  read -r -p "Clean up these ${#list[@]}? [y/N] " ok
+  [[ $ok == [yY]* ]] || return 0
+  for row in "${list[@]}"; do
+    IFS=$'\t' read -r root branch state <<<"$row"
+    if [[ $state == MERGED ]]; then cmd_rm "$root" "$branch" --delete-branch; else cmd_rm "$root" "$branch"; fi ||
+      echo "  Skipped $branch: it has uncommitted changes."
+  done
 }
 
 rows() {  # repo<TAB>branch<TAB>status<TAB>path, open tabs first
@@ -234,8 +340,8 @@ cmd_pick() {
   while true; do
     SESSIONS_JSON=""
     out=$(rows --all | awk -F'\t' '{printf "%-24s %-32s %-8s\t%s\t%s\t%s\n", $1, $2, $3, $1, $2, $4}' |
-      fzf --delimiter=$'\t' --with-nth=1 --expect=ctrl-n,ctrl-x --reverse \
-          --header='enter: open/switch   ctrl-n: new worktree in this project   ctrl-x: remove worktree   esc: quit' \
+      fzf --delimiter=$'\t' --with-nth=1 --expect=ctrl-n,ctrl-x,ctrl-d --reverse \
+          --header='enter: open/switch   ctrl-n: new worktree in this project   ctrl-x: remove   ctrl-d: clean up merged   esc: quit' \
           --preview='git -C {4} -c color.status=always status -sb | head -20; echo; git -C {4} log --oneline --color -8' \
           --preview-window=right,45%) || return 0
     key=$(sed -n 1p <<<"$out"); line=$(sed -n 2p <<<"$out")
@@ -247,6 +353,8 @@ cmd_pick() {
         read -r -p "New branch in $repo (base: $branch): " new
         [[ -n $new ]] || continue
         "$SELF" __open "$root" "$new" "$branch" || pause; return 0 ;;
+      ctrl-d)
+        "$SELF" prune --all; pause; continue ;;
       ctrl-x)
         read -r -p "Remove worktree $repo/$branch at $path? [y/N] " ok
         [[ $ok == [yY]* ]] && { "$SELF" __rm "$root" "$branch" || pause; }; continue ;;
@@ -263,6 +371,12 @@ case ${1:-pick} in
   __open)    shift; cmd_open "$@"; [[ -z ${NOT_SWITCHED:-} ]] || exit 3 ;;  # used by the picker
   __rm)      shift; cmd_rm "$@" ;;
   edit)      cmd_edit "${2:-}" ;;
+  done-float) cmd_done_float "${2:-}" ;;  # used by shift+cmd+x
+  __done)    cmd_done "$2" "$3" || pause ;;
+  prune)     cmd_prune "${2:-}" ;;
+  new-float) cmd_new_float "${2:-}" ;;  # used by shift+cmd+b
+  __new)     cmd_new "$2" || pause; [[ -z ${NOT_SWITCHED:-} ]] || pause ;;
+  new)       cmd_new "$(main_root "$PWD")" ;;
   pick-float) float "$(this_block "${2:-}")" "$HOME" Worktrees "$SELF" pick ;;  # used by shift+cmd+k
   rm)        [[ $# -eq 2 ]] || usage 1; cmd_rm "$(main_root "$PWD")" "$2" ;;
   *)         [[ $# -le 2 ]] || usage 1; cmd_open "$(main_root "$PWD")" "$@" ;;

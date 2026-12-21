@@ -13,10 +13,15 @@ One Rex **session per repo**, one **tab per worktree**. Each tab:
 
 | Key | Does |
 | --- | --- |
-| `shift+cmd+k` | Worktree picker. `enter` opens or switches, `ctrl-n` creates a worktree, `ctrl-x` removes one |
+| `shift+cmd+b` | New worktree off the latest `origin/main` of the repo you're in. Asks for the branch name |
+| `shift+cmd+k` | Worktree picker. `enter` opens or switches, `ctrl-n` new worktree off the selected row, `ctrl-x` remove, `ctrl-d` clean up merged |
+| `shift+cmd+x` | Done with this worktree: shows status and PR, then removes the worktree and closes the tab (deletes the branch if the PR merged) |
 | `shift+cmd+e` | `fresh` in a floating pane, in the focused pane's directory |
 
-From a shell inside a repo: `rex-wt BRANCH [BASE]`, `rex-wt rm BRANCH`, `rex-wt ls --all`.
+From a shell inside a repo: `rex-wt new`, `rex-wt BRANCH [BASE]`, `rex-wt rm BRANCH`, `rex-wt prune [--all]`, `rex-wt ls --all`.
+
+Cleanup never touches a worktree with uncommitted or untracked changes (git refuses), and
+only deletes a branch when GitHub says its PR merged, which also catches squash merges.
 
 Settings are in `rex-wt.conf`. Put overrides for one machine in `rex-wt.local.conf`.
 
