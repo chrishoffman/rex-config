@@ -6,6 +6,8 @@
 --   ctrl+cmd+n   New worktree of the repo you're in, in a tab of its own
 -- Closing a worktree's tab removes the worktree once its work is all in git elsewhere.
 
+local HOME = os.getenv("HOME")
+
 -- The plugin ships with the CLI (brew install babarot/tap/rex-workspaces).
 local lua = "/opt/homebrew/share/rex-workspaces/lua/"
 package.path = lua .. "?.lua;" .. lua .. "?/init.lua;" .. package.path
@@ -14,8 +16,18 @@ package.path = lua .. "?.lua;" .. lua .. "?/init.lua;" .. package.path
 -- It shows up in each new worktree tab; until it's installed, that pane is a shell.
 local REVIEW = [[command -v rexdiff >/dev/null && rexdiff --agent agent; exec "${SHELL:-/bin/zsh}" -l]]
 
+-- local.lua (not in git) can return a table of setup options for this machine only,
+-- such as repos; they replace the ones below. See local.lua.example.
+local LOCAL = HOME .. "/.config/rex/local.lua"
+local overrides = {}
+if io.open(LOCAL) then overrides = dofile(LOCAL) or {} end
+
 local workspaces = require("rex-workspaces")
-workspaces.setup{
+local function setup(opts)
+  for k, v in pairs(overrides) do opts[k] = v end
+  return workspaces.setup(opts)
+end
+setup{
   repos = [[find ~/code -maxdepth 3 -name .git -prune | sed 's|/\.git$||']],
   repo_home = "~/code/chrishoffman",
   layout = function(wt)

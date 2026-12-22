@@ -1,0 +1,7 @@
+-- Copy to local.lua for options on this machine only (local.lua is not in git).
+-- Any rex-workspaces setup option works here and replaces the one in init.lua.
+local HOME = os.getenv("HOME")
+return {
+  -- repos = { "printf", "%s\n", HOME .. "/code/me/one", HOME .. "/code/me/two" },
+  -- repo_home = "~/code/me",
+}

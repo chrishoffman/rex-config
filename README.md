@@ -26,3 +26,9 @@ cd ~/.config/rex && ./install.sh
 `install.sh` installs rex-workspaces and rexdiff with Homebrew (trusting rexdiff's tap), runs
 `rexdiff install`, and links the rex-workspaces skill into `~/.claude/skills`. It also turns off Claude's Rex
 session naming inside worktrees, because rex-workspaces finds a repo's session by its name.
+
+## This machine only
+
+Put options for one machine in `local.lua` (git ignores it; start from `local.lua.example`).
+It returns rex-workspaces setup options that replace the ones in `init.lua`, such as which
+repos the picker offers.
