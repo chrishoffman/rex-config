@@ -33,3 +33,4 @@ workspaces.setup{
 }
 rex.bind("cmd+n", "workspaces_open_repo")
 rex.bind("ctrl+cmd+n", "workspaces_open")
+require("rexdiff")

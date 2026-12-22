@@ -4,6 +4,15 @@ set -euo pipefail
 command -v brew >/dev/null || { echo "Install Homebrew first: https://brew.sh" >&2; exit 1; }
 brew list rex-workspaces >/dev/null 2>&1 || brew install babarot/tap/rex-workspaces
 
+# rexdiff: the agent's diff in the worktree tab's top-right pane. Its tap has to be trusted.
+if ! brew list --cask rexdiff >/dev/null 2>&1; then
+  brew tap rednafi/rexdiff https://github.com/rednafi/rexdiff
+  brew trust rednafi/rexdiff
+  brew install --cask rexdiff
+fi
+# Writes rexdiff_toggle.lua (it holds this machine's rexdiff path); keeps rexdiff.lua.
+rexdiff install
+
 # Claude's SessionStart hook can rename the Rex session; rex-workspaces finds a repo's
 # session by its name, so keep naming off inside its worktrees.
 settings="$HOME/.claude/settings.json"

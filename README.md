@@ -23,14 +23,6 @@ git clone https://github.com/chrishoffman/rex-config ~/.config/rex
 cd ~/.config/rex && ./install.sh
 ```
 
-Then install rexdiff by hand (its tap needs `brew trust`):
-
-```sh
-brew tap rednafi/rexdiff https://github.com/rednafi/rexdiff
-brew trust rednafi/rexdiff
-brew install --cask rexdiff
-rexdiff install
-```
-
-`install.sh` installs rex-workspaces with Homebrew. It also turns off Claude's Rex
+`install.sh` installs rex-workspaces and rexdiff with Homebrew (trusting rexdiff's tap), runs
+`rexdiff install`, and links the rex-workspaces skill into `~/.claude/skills`. It also turns off Claude's Rex
 session naming inside worktrees, because rex-workspaces finds a repo's session by its name.
