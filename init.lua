@@ -1,7 +1,7 @@
 -- Rex config, shared across machines (keep ~/.config/rex in git; see README.md).
 -- rex-workspaces (https://github.com/babarot/rex-workspaces): a session per repo,
--- a tab per worktree, laid out as in its demo: Claude Code top left, rexdiff top
--- right, a shell across the bottom.
+-- a tab per worktree: Claude Code on the left half, rexdiff top right, a shell
+-- bottom right.
 --   cmd+n        Pick a repo: go to its session, open one of its worktrees, or type a name for a new one
 --   ctrl+cmd+n   New worktree of the repo you're in, in a tab of its own
 -- Closing a worktree's tab removes the worktree once its work is all in git elsewhere.
@@ -26,9 +26,11 @@ workspaces.setup{
       agent[#agent + 1] = "--"
       agent[#agent + 1] = prompt
     end
-    return rex.layout.vertical(0.67,
-      rex.layout.horizontal(0.5, workspaces.pane(wt, agent, { label = "agent" }), workspaces.pane(wt, REVIEW)),
-      workspaces.pane(wt))
+    return rex.layout.horizontal(0.5,
+      workspaces.pane(wt, agent, { label = "agent" }),
+      rex.layout.vertical(0.67,
+        workspaces.pane(wt, REVIEW),
+        workspaces.pane(wt)))
   end,
 }
 rex.bind("cmd+n", "workspaces_open_repo")
