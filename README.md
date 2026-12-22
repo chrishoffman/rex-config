@@ -2,7 +2,9 @@
 
 My [Rex](https://www.superlogical.com/rex) config, shared across machines. It is
 [rex-workspaces](https://github.com/babarot/rex-workspaces) with its defaults: one session
-per repo, and one tab per worktree with Claude Code beside a shell.
+per repo, and one tab per worktree laid out as in its demo: Claude Code top left,
+[rexdiff](https://github.com/rednafi/rexdiff) top right (a shell until it's installed), and a
+shell across the bottom.
 
 | Key | Does |
 |---|---|
@@ -19,6 +21,15 @@ saying why.
 ```sh
 git clone https://github.com/chrishoffman/rex-config ~/.config/rex
 cd ~/.config/rex && ./install.sh
+```
+
+Then install rexdiff by hand (its tap needs `brew trust`):
+
+```sh
+brew tap rednafi/rexdiff https://github.com/rednafi/rexdiff
+brew trust rednafi/rexdiff
+brew install --cask rexdiff
+rexdiff install
 ```
 
 `install.sh` installs rex-workspaces with Homebrew. It also turns off Claude's Rex

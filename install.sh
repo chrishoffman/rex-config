@@ -14,4 +14,6 @@ if [[ -f $settings ]] && grep -q 'rex __internal session-start' "$settings"; the
   echo "Updated the Rex SessionStart hook in $settings"
 fi
 
+mkdir -p ~/.claude/skills && ln -sfn "$(brew --prefix)/share/rex-workspaces/skills/rex-workspaces" ~/.claude/skills/rex-workspaces
+
 rex config check >/dev/null && rex config reload >/dev/null && echo "Rex config loaded."
