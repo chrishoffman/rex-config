@@ -2,9 +2,9 @@
 
 My [Rex](https://www.superlogical.com/rex) config, shared across machines. It is
 [rex-workspaces](https://github.com/babarot/rex-workspaces) with its defaults: one session
-per repo, and one tab per worktree laid out as in its demo: Claude Code top left,
+per repo, and one tab per worktree with Claude Code on the left half,
 [rexdiff](https://github.com/rednafi/rexdiff) top right (a shell until it's installed), and a
-shell across the bottom.
+shell bottom right.
 
 | Key | Does |
 |---|---|
